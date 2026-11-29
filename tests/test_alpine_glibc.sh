@@ -37,7 +37,7 @@ docker run --rm --platform "$platform" --entrypoint sh "$SNELL_TEST_IMAGE" -ec '
     done
     if [ "$1" = amd64 ]; then test -x /lib64/ld-linux-x86-64.so.2; fi
     cat /etc/alpine-release /glibc-source.txt /glibc-packages.txt
-    sha256sum /snell/snell-server
+    sha256sum /usr/local/bin/snell-server
 ' _ "$deb_arch" > "$results/runtime.txt"
 cat "$results/runtime.txt"
 
@@ -74,7 +74,7 @@ start_case() {
 
 # CI verifies this image's single version.
 version_log="$results/$version-version.log"
-if ! docker run --rm --platform "$platform" --entrypoint /snell/snell-server \
+if ! docker run --rm --platform "$platform" --entrypoint /usr/local/bin/snell-server \
     "$SNELL_TEST_IMAGE" --version > "$version_log" 2>&1; then
     cat "$version_log" >&2
     exit 1
@@ -103,6 +103,17 @@ printf '[snell-server]\nlisten = 0.0.0.0:32000\npsk = MountedConfigPsk16\n' > "$
 chmod 644 "$mount_config"
 start_case readonly-config -v "$mount_config:/snell/snell.conf:ro" -e PSK=ignored
 cmp "$mount_config" "$results/$version-readonly-config.conf"
+stop_case
+
+old_mount=$(mktemp -d "$results/old-snell.XXXXXX")
+chmod 755 "$old_mount"
+cp "$mount_config" "$old_mount/snell.conf"
+chmod 644 "$old_mount/snell.conf"
+printf 'old image file\n' | tee "$old_mount/entrypoint.sh" "$old_mount/snell-server" "$old_mount/config-items.sh" >/dev/null
+printf '3\n' > "$old_mount/snell-major-version"
+start_case old-directory-mount -v "$old_mount:/snell:ro"
+cmp "$mount_config" "$results/$version-old-directory-mount.conf"
+docker exec "$container" sha256sum /usr/local/bin/snell-server | grep -Fxqf - "$results/runtime.txt"
 stop_case
 
 unreadable=$(mktemp "$results/unreadable.XXXXXX")

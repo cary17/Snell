@@ -63,16 +63,16 @@ COPY --from=builder /tmp/snell-version /snell-version
 COPY --from=builder /tmp/snell-major-version /snell-major-version
 COPY --from=builder /tmp/snell-archive-sha256 /snell-archive-sha256
 
+COPY --from=builder /tmp/snell-server /usr/local/bin/snell-server
+COPY --from=builder /tmp/config-items.sh /usr/local/share/snell/config-items.sh
+COPY entrypoint.sh /usr/local/bin/snell-entrypoint
+
 WORKDIR /snell
-COPY --from=builder /tmp/snell-server .
-COPY --from=builder /tmp/snell-version .
-COPY --from=builder /tmp/snell-major-version .
-COPY --from=builder /tmp/config-items.sh .
-COPY entrypoint.sh .
 RUN addgroup -S snell && adduser -S -G snell -H -h /snell -s /sbin/nologin snell && \
-    chmod +x snell-server entrypoint.sh && chown -R snell:snell /snell && chmod 750 /snell
+    chmod +x /usr/local/bin/snell-server /usr/local/bin/snell-entrypoint && \
+    chown -R snell:snell /snell && chmod 750 /snell
 
 USER snell
 
 STOPSIGNAL SIGTERM
-ENTRYPOINT ["/snell/entrypoint.sh"]
+ENTRYPOINT ["/usr/local/bin/snell-entrypoint"]

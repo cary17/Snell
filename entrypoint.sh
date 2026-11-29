@@ -194,7 +194,7 @@ get_dns_ip_preference() (
 # ============================================================
 
 get_major_version() {
-    cat /snell/snell-major-version 2>/dev/null || echo "0"
+    cat /snell-major-version 2>/dev/null || echo "0"
 }
 
 ipv6_from_dns_preference() {
@@ -522,7 +522,7 @@ main() {
 
     MAJOR_VERSION=$(get_major_version)
     CONFIG_FILE="/snell/snell.conf"
-    CONFIG_ITEMS_FILE="/snell/config-items.sh"
+    CONFIG_ITEMS_FILE="/usr/local/share/snell/config-items.sh"
 
     if [ -r "$CONFIG_ITEMS_FILE" ]; then
         # shellcheck disable=SC1090
@@ -556,7 +556,7 @@ main() {
     show_config
     echo "----------------------------------------"
 
-    set -- ./snell-server -c "$CONFIG_FILE"
+    set -- /usr/local/bin/snell-server -c "$CONFIG_FILE"
     if [ -n "${LOGLEVEL:-}" ]; then
         if validate_loglevel "$LOGLEVEL" 2>/dev/null; then
             echo "Using log level: $LOGLEVEL"
