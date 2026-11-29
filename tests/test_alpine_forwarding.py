@@ -175,7 +175,7 @@ def main():
     expected = os.environ.get("SNELL_TEST_VERSION", version)
     assert version.removeprefix("v") == expected.removeprefix("v"), "Image version mismatch"
     assert version.startswith(("v3.", "v4.", "v5.")), "Forwarding acceptance only covers v3-v5; v6 deferred"
-    docker("run", "--rm", "--platform", "linux/amd64", "--entrypoint", "/snell/snell-server", IMAGE, "--version")
+    docker("run", "--rm", "--platform", "linux/amd64", "--entrypoint", "/usr/local/bin/snell-server", IMAGE, "--version")
     try:
         for version in [version]:
             cases = ["plain", "http"]  # v3 TLS is deliberately not a default test.

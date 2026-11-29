@@ -37,7 +37,7 @@ docker run --rm --platform "$platform" --entrypoint sh "$SNELL_TEST_IMAGE" -ec '
     done
     if [ "$1" = amd64 ]; then test -x /lib64/ld-linux-x86-64.so.2; fi
     cat /etc/alpine-release /glibc-source.txt /glibc-packages.txt
-    sha256sum /snell/snell-server
+    sha256sum /usr/local/bin/snell-server
 ' _ "$deb_arch" > "$results/runtime.txt"
 cat "$results/runtime.txt"
 
@@ -74,7 +74,7 @@ start_case() {
 
 # CI verifies this image's single version.
 version_log="$results/$version-version.log"
-if ! docker run --rm --platform "$platform" --entrypoint /snell/snell-server \
+if ! docker run --rm --platform "$platform" --entrypoint /usr/local/bin/snell-server \
     "$SNELL_TEST_IMAGE" --version > "$version_log" 2>&1; then
     cat "$version_log" >&2
     exit 1
@@ -104,6 +104,49 @@ chmod 644 "$mount_config"
 start_case readonly-config -v "$mount_config:/snell/snell.conf:ro" -e PSK=ignored
 cmp "$mount_config" "$results/$version-readonly-config.conf"
 stop_case
+
+old_mount=$(mktemp -d "$results/old-snell.XXXXXX")
+chmod 755 "$old_mount"
+cp "$mount_config" "$old_mount/snell.conf"
+chmod 644 "$old_mount/snell.conf"
+printf 'old image file\n' | tee "$old_mount/entrypoint.sh" "$old_mount/snell-server" "$old_mount/config-items.sh" >/dev/null
+printf '3\n' > "$old_mount/snell-major-version"
+start_case old-directory-mount -v "$old_mount:/snell:ro"
+cmp "$mount_config" "$results/$version-old-directory-mount.conf"
+docker exec "$container" sha256sum /usr/local/bin/snell-server | grep -Fxqf - "$results/runtime.txt"
+stop_case
+
+unreadable=$(mktemp "$results/unreadable.XXXXXX")
+chmod 000 "$unreadable"
+if docker run --rm --platform "$platform" --network none -v "$unreadable:/snell/snell.conf:ro" \
+    "$SNELL_TEST_IMAGE" > "$results/$version-unreadable.log" 2>&1; then
+    echo 'Unreadable config unexpectedly accepted' >&2
+    exit 1
+fi
+grep -Fq 'Cannot read /snell/snell.conf' "$results/$version-unreadable.log"
+
+if [[ "$platform" == linux/amd64 && ! "$version" =~ ^v(3\.|4\.0\.) ]]; then
+    slow_nc=$(mktemp "$results/slow-nc.XXXXXX")
+    printf '#!/bin/sh\n: > /snell/probe-started\nexec sleep 10\n' > "$slow_nc"
+    chmod 755 "$slow_nc"
+    for signal in TERM INT; do
+        startup_dir=$(mktemp -d "$results/startup.XXXXXX")
+        chmod 777 "$startup_dir"
+        docker run -d --platform "$platform" --name "$container" --network none \
+            -e LISTEN=32000 -e PSK=RegressionOnlyPsk16 -e DNS= \
+            -v "$startup_dir:/snell" -v "$slow_nc:/usr/local/bin/nc:ro" "$SNELL_TEST_IMAGE" >/dev/null
+        for _ in {1..100}; do
+            [[ ! -e "$startup_dir/probe-started" ]] || break
+            sleep 0.02
+        done
+        [[ -f "$startup_dir/probe-started" ]]
+        docker kill --signal "$signal" "$container" >/dev/null
+        case "$signal" in TERM) expected=143 ;; INT) expected=130 ;; esac
+        [[ $(timeout 2 docker wait "$container") == "$expected" ]]
+        [[ -z $(find "$startup_dir" -maxdepth 1 -name 'snell.conf*' -print -quit) ]]
+        docker rm "$container" >/dev/null
+    done
+fi
 
 case "$version" in
     v3*) obfs_modes=http ;; # TLS is retained in production; testing deferred.

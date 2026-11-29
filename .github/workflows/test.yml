@@ -1,0 +1,53 @@
+name: Test Snell Changes
+
+on:
+  push:
+    branches: [testing]
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils shellcheck unzip
+      - name: Validate scripts and configuration
+        run: |
+          set -euo pipefail
+          bash tests/test_snell.sh
+          for script in Snell.sh download-snell.sh tests/*.sh scripts/*.sh; do bash -n "$script"; done
+          sh -n entrypoint.sh
+          python3 -m py_compile tests/test_alpine_forwarding.py
+          shellcheck -S warning Snell.sh entrypoint.sh tests/*.sh download-snell.sh scripts/*.sh
+          docker compose config -q
+          while IFS= read -r archive; do unzip -tq "$archive" >/dev/null; done < <(find Version -type f -name '*.zip' -print)
+
+  runtime:
+    needs: scripts
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [v3.0.1, v4.0.1, v4.1.1, v5.0.1, v6.0.0]
+    env:
+      SNELL_TEST_IMAGE: snell:test
+      SNELL_TEST_PLATFORM: linux/amd64
+      SNELL_TEST_VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build and validate a local image
+        run: |
+          docker build --build-arg SNELL_VERSION="$SNELL_TEST_VERSION" -t "$SNELL_TEST_IMAGE" .
+          bash tests/test_alpine_glibc.sh
+      - name: Check TCP and UDP forwarding
+        if: matrix.version != 'v6.0.0'
+        run: sudo env SNELL_TEST_IMAGE="$SNELL_TEST_IMAGE" SNELL_TEST_VERSION="$SNELL_TEST_VERSION" python3 tests/test_alpine_forwarding.py

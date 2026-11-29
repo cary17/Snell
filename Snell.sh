@@ -375,7 +375,7 @@ port_in_use() {
     if command_exists ss; then
         ss -H -ltnu 2>/dev/null | awk -v port=":${port}" '$5 ~ port "$" {found=1} END {exit !found}'
     elif command_exists netstat; then
-        netstat -lnt 2>/dev/null | awk -v port=":${port}" '$4 ~ port "$" {found=1} END {exit !found}'
+        netstat -lntu 2>/dev/null | awk -v port=":${port}" '$4 ~ port "$" {found=1} END {exit !found}'
     elif command_exists lsof; then
         lsof -nP -iTCP:"${port}" -sTCP:LISTEN -iUDP:"${port}" >/dev/null 2>&1
     else
@@ -428,7 +428,7 @@ wait_for_native() {
 random_port() {
     local port i
     for ((i = 0; i < 100; i++)); do
-        port=$((RANDOM % 55536 + 10000))
+        port=$(((RANDOM * 32768 + RANDOM) % 55536 + 10000))
         if ! port_in_use "$port"; then
             printf '%s\n' "$port"
             return 0
@@ -453,8 +453,8 @@ is_valid_psk() {
 }
 
 is_valid_dns() {
-    local pattern='^[A-Za-z0-9:., _-]+$'
-    [[ -z "$1" || "$1" =~ $pattern ]]
+    local LC_ALL=C pattern='^[A-Za-z0-9:., _-]+$'
+    ((${#1} <= 256)) && [[ -z "$1" || "$1" =~ $pattern ]]
 }
 
 ipv6_from_dns_preference() {
@@ -635,7 +635,7 @@ validate_agent_config() {
     [[ -z "$CLI_LOGLEVEL" ]] || is_valid_loglevel "$CLI_LOGLEVEL" || { error "LOGLEVEL 必须是 trace、verbose、info、notify、warning 或 error。"; return 1; }
     [[ "$CLI_NETWORK" == host || "$CLI_NETWORK" == bridge ]] || { error "NETWORK 必须是 host 或 bridge。"; return 1; }
     [[ "$CLI_REGISTRY" == auto || "$CLI_REGISTRY" == ghcr || "$CLI_REGISTRY" == dockerhub ]] || { error "REGISTRY 无效。"; return 1; }
-    [[ -z "$CLI_DNS" ]] || is_valid_dns "$CLI_DNS" || { error "DNS 格式无效。"; return 1; }
+    is_valid_dns "$CLI_DNS" || { error "DNS 格式无效或超过 256 字节。"; return 1; }
     [[ -z "$CLI_EGRESS" ]] || is_valid_interface "$CLI_EGRESS" || { error "EGRESS_INTERFACE 格式无效。"; return 1; }
     [[ -z "$CLI_HOST" ]] || is_valid_host "$CLI_HOST" || { error "HOST 格式无效。"; return 1; }
     [[ "$CLI_ALPINE_FALLBACK" == abort || "$CLI_ALPINE_FALLBACK" == docker ]] || { error "ALPINE_FALLBACK 必须是 abort 或 docker。"; return 1; }
@@ -953,7 +953,7 @@ collect_config() {
                 cfg_dns="$value"
                 break
             fi
-            error "DNS 只允许地址、逗号、空格和常见域名字符。"
+            error "DNS 只允许地址、逗号、空格和常见域名字符，最多 256 字节。"
         done
     elif [[ "$version_hint" == "latest" ]]; then
         warn "无法确认 latest 镜像版本，跳过版本专属配置；镜像仍会自动生成 LISTEN/PSK。"
