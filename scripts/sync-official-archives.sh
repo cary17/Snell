@@ -13,12 +13,16 @@ mkdir -p Version
 notes="$tmp/releases.md"
 curl -fsSL --connect-timeout 15 --max-time 90 --retry 3 --retry-delay 5 "$notes_url" -o "$notes"
 
-versions="$tmp/versions"
+pairs="$tmp/version-arches"
+if ! grep -oE 'snell-server-v[0-9]+\.[0-9]+\.[0-9]+-linux-(amd64|i386|aarch64|armv7l)\.zip' "$notes" > "$tmp/official-files"; then
+    echo "No stable Linux archives found in the official release notes." >&2
+    exit 1
+fi
 {
-    grep -oE 'snell-server-v[0-9]+\.[0-9]+\.[0-9]+-linux-(amd64|i386|aarch64|armv7l)\.zip' "$notes" \
-        | sed -E 's/^snell-server-(v[0-9]+\.[0-9]+\.[0-9]+)-linux-.*/\1/' || true
-    find Version -type d -printf '%f\n' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true
-} | sort -Vu > "$versions"
+    sed -E 's/^snell-server-(v[0-9.]+)-linux-([^.]+)\.zip$/\1 \2/' "$tmp/official-files"
+    find Version -mindepth 2 -maxdepth 2 -type f -printf '%P\n' \
+        | sed -nE 's#^(v[0-9]+\.[0-9]+\.[0-9]+)/snell-server-\1-linux-(amd64|i386|aarch64|armv7l)\.zip$#\1 \2#p'
+} | sort -u > "$pairs"
 
 validate_archive() {
     local archive=$1 arch=$2 file=$3 extract_dir entries machine class
@@ -39,51 +43,38 @@ validate_archive() {
 
 changed=0
 while IFS= read -r version; do
-    [ -n "$version" ] || continue
+    mapfile -t arches < <(awk -v version="$version" '$1 == version {print $2}' "$pairs")
     version_tmp="$tmp/$version"
     mkdir -p "$version_tmp"
-    complete=1
 
-    for arch in amd64 i386 aarch64 armv7l; do
+    for arch in "${arches[@]}"; do
         file="snell-server-${version}-linux-${arch}.zip"
         archive="$version_tmp/$file"
         if ! curl -fsSL --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 5 \
             "$base_url/$file" -o "$archive"; then
-            echo "Incomplete official release $version: missing $file"
-            complete=0
-            break
+            echo "Failed to download expected official archive: $file" >&2
+            exit 1
         fi
-        validate_archive "$archive" "$arch" "$file" || { complete=0; break; }
+        if ! validate_archive "$archive" "$arch" "$file"; then
+            echo "Failed to validate expected official archive: $file" >&2
+            exit 1
+        fi
     done
 
-    [ "$complete" = 1 ] || continue
-
-    version_changed=0
-    for arch in amd64 i386 aarch64 armv7l; do
-        file="snell-server-${version}-linux-${arch}.zip"
-        archive="$version_tmp/$file"
-        destination="Version/${version}/${file}"
-        official_sha=$(sha256sum "$archive" | cut -d' ' -f1)
-        local_sha=""
-        [ ! -f "$destination" ] || local_sha=$(sha256sum "$destination" | cut -d' ' -f1)
-        [ "$official_sha" = "$local_sha" ] && continue
-        version_changed=1
-    done
-
-    [ "$version_changed" = 1 ] || continue
     mkdir -p "Version/${version}"
-    for arch in amd64 i386 aarch64 armv7l; do
+    for arch in "${arches[@]}"; do
         file="snell-server-${version}-linux-${arch}.zip"
         archive="$version_tmp/$file"
         destination="Version/${version}/${file}"
+        if cmp -s "$archive" "$destination"; then continue; fi
         official_sha=$(sha256sum "$archive" | cut -d' ' -f1)
         staging="$destination.tmp.$$"
         install -m 0644 "$archive" "$staging"
         mv -f "$staging" "$destination"
         echo "Updated: $destination ($official_sha)"
+        changed=1
     done
-    changed=1
-done < "$versions"
+done < <(cut -d' ' -f1 "$pairs" | sort -Vu)
 
 printf 'changed=%s\n' "$changed"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then

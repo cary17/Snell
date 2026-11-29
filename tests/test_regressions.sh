@@ -9,6 +9,27 @@ SNELL_SOURCE_ONLY=1 source "$root/Snell.sh"
 [[ "$(printf '%s\n' 6.0.0rc2 6.0.0 6.0.0rc10 6.0.0b4 | sort_snell_versions)" == $'6.0.0b4\n6.0.0rc2\n6.0.0rc10\n6.0.0' ]]
 [[ "$(printf '%s\n' 6.0.0 6.0.0-rc1 | sort_snell_versions | tail -n 1)" == 6.0.0 ]]
 
+(
+    boundary=$(printf '%0256d' 0)
+    is_valid_dns ''
+    is_valid_dns '1.1.1.1, 2606:4700:4700::1111'
+    is_valid_dns "$boundary"
+    if is_valid_dns "${boundary}0"; then exit 1; fi
+
+    command_exists() { [[ "$1" == netstat ]]; }
+    netstat() {
+        [[ "$*" == -lntu ]] || return 1
+        printf '%s\n' 'tcp 0 0 0.0.0.0:32000 0.0.0.0:* LISTEN' 'udp 0 0 0.0.0.0:32001 0.0.0.0:*'
+    }
+    port_in_use 32000
+    port_in_use 32001
+    if port_in_use 32002; then exit 1; fi
+
+    port_in_use() { (($1 <= 42767)); }
+    port=$(RANDOM=42; random_port)
+    ((port > 42767 && port <= 65535))
+)
+
 # Bridge networking must retain UDP for Snell v5 QUIC, not only TCP.
 bridge_compose=$(render_compose ghcr.io/fixture/snell:v5.0.1 bridge 32000)
 grep -Fxq '      - "${LISTEN}:${LISTEN}/tcp"' <<< "$bridge_compose"
@@ -200,7 +221,7 @@ done
     done
 )
 
-SNELL_ENTRYPOINT_TEST_MODE=1 sh -c '
+SNELL_ENTRYPOINT_TEST_MODE=1 sh -ec '
     . "$1"
     for value in "" "32000," ",32000" "32000,,32001" "999.999.999.999:32000" \
         "[:::]:32000" "[1:2:3:4:5:6:7:8:9]:32000" "[1:2:3]:32000" "[1::2::3]:32000" "65536"; do
@@ -211,6 +232,11 @@ SNELL_ENTRYPOINT_TEST_MODE=1 sh -c '
         validate_listen_input "$value" || exit 1
     done
     [ "$(parse_listen 6 "32000,127.0.0.1:32001")" = "0.0.0.0:32000, [::]:32000, 127.0.0.1:32001" ]
+    legacy=$(parse_listen 5 "32000,32001" 2>&1)
+    case "$legacy" in Warning:*":::32000") ;; *) exit 1 ;; esac
+    boundary=$(printf "%0256d" 0)
+    validate_dns "$boundary"
+    if validate_dns "${boundary}0"; then exit 1; fi
 ' _ "$root/entrypoint.sh"
 
 status=0
@@ -218,4 +244,18 @@ result=$(bash "$root/download-snell.sh" 2>&1) || status=$?
 [[ "$status" == 1 ]]
 grep -q '用法:' <<< "$result"
 if [[ "$result" == *'unbound variable'* ]]; then exit 1; fi
+(
+    fixture=$(mktemp -d)
+    trap 'rm -rf "$fixture"' EXIT
+    cd "$fixture"
+    dir=Version/v5.0.1
+    archive="$dir/snell-server-v5.0.1-linux-amd64.zip"
+    mkdir -p "$dir"
+    cp "$root/$archive" "$archive"
+    printf 'not an archive\n' > "$dir/snell-server-v5.0.1-linux-i386.zip"
+    wget() { return 1; }
+    export -f wget
+    result=$(bash "$root/download-snell.sh" v5.0.1 2>&1)
+    grep -Fxq "  3. 暂存通过 ZIP 校验的归档: git add -f -- $archive" <<< "$result"
+)
 printf 'test_regressions.sh: passed\n'

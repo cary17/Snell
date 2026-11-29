@@ -72,6 +72,8 @@ The repository currently records these versions:
 | `v6.0.0b3` | v6 beta | yes on glibc Linux | yes | LISTEN, PSK, IPV6 (explicit/derived), DNS, DNS_IP_PREFERENCE, EGRESS_INTERFACE, MODE |
 | `v6.0.0b4` | v6 beta | yes on glibc Linux | yes | LISTEN, PSK, IPV6 (explicit/derived), DNS, DNS_IP_PREFERENCE, EGRESS_INTERFACE, MODE |
 | `v6.0.0rc` | v6 release candidate | yes on glibc Linux | yes | LISTEN, PSK, IPV6 (explicit/derived), DNS, DNS_IP_PREFERENCE, EGRESS_INTERFACE, MODE |
+| `v6.0.0rc2` | v6 release candidate | yes on glibc Linux | yes | LISTEN, PSK, IPV6 (explicit/derived), DNS, DNS_IP_PREFERENCE, EGRESS_INTERFACE, MODE |
+| `v6.0.0` | v6 stable | yes on glibc Linux | yes | LISTEN, PSK, IPV6 (explicit/derived), DNS, DNS_IP_PREFERENCE, EGRESS_INTERFACE, MODE |
 
 `latest` and major Docker tags such as `v6` are valid for Docker only. Native installation requires a complete version such as `v5.0.1`.
 
@@ -81,7 +83,7 @@ Native installation means the official release binary. It requires a glibc-based
 
 Docker images use official `alpine:latest` plus matching-architecture `libc6`, `libstdc++6`, and `libgcc-s1` from `debian:bookworm-slim`. This container runtime does not change the native-installation restriction above. Builds pull the current Alpine stable image; they do not rebuild solely because Alpine changes.
 
-Docker platforms remain amd64, 386, arm64 and arm/v7 where upstream binaries exist. v6.0.0rc2 has no upstream arm/v7 archive. Protocol features remain intact; deferred v3 TLS/v5 QUIC/v6 forwarding and stability/performance acceptance is not a feature removal.
+Docker platforms remain amd64, 386, arm64 and arm/v7 where upstream binaries exist. Neither v6.0.0rc2 nor v6.0.0 has an upstream arm/v7 archive. Protocol features remain intact; deferred v3 TLS/v5 QUIC/v6 forwarding and stability/performance acceptance is not a feature removal.
 
 ## 3. Version Configuration Matrix
 
@@ -144,7 +146,7 @@ The following is the installer/runtime contract. A field marked `no` must not be
 - Supported from v4.1 onward: `v4.1.0`, `v4.1.1`, v5.x and v6.x.
 - Unsupported by v3 and v4.0.x.
 - Optional. Empty means the runtime/default behavior is used.
-- Installer accepted characters are addresses, commas, spaces, underscores, dots, colons and hyphens.
+- Installer input is limited to 256 bytes: ASCII letters and digits, commas, spaces, underscores, dots, colons and hyphens.
 - Examples:
 
 ```text

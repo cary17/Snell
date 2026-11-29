@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-version=v5.0.2
+version=v6.0.0
 arches=(amd64 i386 aarch64 armv7l)
 
 # Keep the payload intact: only the stored CRC fields are corrupted.
@@ -48,8 +48,11 @@ path.write_bytes(data)
 
 shutil.copytree(root / "valid", root / "missing")
 (root / "missing" / f"snell-server-{version}-linux-armv7l.zip").unlink()
-(root / "releases.md").write_text(
-    f"snell-server-{version}-linux-amd64.zip\nsnell-server-v6.0.0rc2-linux-amd64.zip\n")
+(root / "releases.md").write_text("\n".join(
+    [f"snell-server-{version}-linux-{arch}.zip" for arch in arches]
+    + ["snell-server-v6.0.0rc2-linux-amd64.zip"]) + "\n")
+(root / "three-arches.md").write_text("\n".join(
+    f"snell-server-{version}-linux-{arch}.zip" for arch in arches if arch != "armv7l") + "\n")
 PY
 
 # Validate real ELF headers before substituting the architecture fields.
@@ -68,30 +71,36 @@ readelf() {
 export -f readelf
 
 run_sync() {
-    local source=$1 repository=$2 expected=$3
-    local output="$tmp/sync.log" github_output="$tmp/github-output"
+    local source=$1 repository=$2 expected=$3 notes=${4:-releases.md}
+    local output="$tmp/sync.log" github_output="$tmp/github-output" status=0
     : > "$github_output"
     SNELL_SYNC_ROOT="$repository" \
-    SNELL_RELEASE_NOTES_URL="file://$tmp/releases.md" \
+    SNELL_RELEASE_NOTES_URL="file://$tmp/$notes" \
     SNELL_DOWNLOAD_BASE_URL="file://$tmp/$source" \
     GITHUB_OUTPUT="$github_output" \
-        bash "$root/scripts/sync-official-archives.sh" >"$output" 2>&1
-    [[ "$(< "$github_output")" == "changed=$expected" ]]
+        bash "$root/scripts/sync-official-archives.sh" >"$output" 2>&1 || status=$?
+    if [[ "$expected" == failure ]]; then
+        [[ "$status" == 1 && ! -s "$github_output" ]]
+        grep -Eq 'Failed to (download|validate) expected official archive: .*armv7l\.zip' "$output"
+    else
+        if [[ "$status" != 0 ]]; then cat "$output" >&2; return 1; fi
+        [[ "$(< "$github_output")" == "changed=$expected" ]]
+    fi
     [[ ! -e "$repository/Version/v6.0.0rc2" ]]
 }
 
-# Fail at the last architecture to check that earlier downloads are never committed.
+# A listed download failure must not publish earlier valid downloads.
 for scenario in bad-armv7l missing; do
     repository="$tmp/repo-$scenario-new"
     mkdir -p "$repository"
-    run_sync "$scenario" "$repository" 0
+    run_sync "$scenario" "$repository" failure
     [[ ! -e "$repository/Version/$version" ]]
     [[ -z "$(find "$repository/Version" -type f -print -quit)" ]]
 
     repository="$tmp/repo-$scenario-existing"
     mkdir -p "$repository/Version/$version"
     cp "$tmp/existing/"*.zip "$repository/Version/$version/"
-    run_sync "$scenario" "$repository" 0
+    run_sync "$scenario" "$repository" failure three-arches.md
     for arch in "${arches[@]}"; do
         file="snell-server-${version}-linux-${arch}.zip"
         cmp "$tmp/existing/$file" "$repository/Version/$version/$file"
@@ -109,4 +118,14 @@ for arch in "${arches[@]}"; do
 done
 run_sync valid "$repository" 0
 
-printf 'Archive validation tests passed (CRC rejection, atomic skip, valid sync).\n'
+repository="$tmp/repo-three-arches"
+mkdir -p "$repository"
+run_sync missing "$repository" 1 three-arches.md
+[[ $(find "$repository/Version/$version" -type f | wc -l) -eq 3 ]]
+for arch in amd64 i386 aarch64; do
+    file="snell-server-${version}-linux-${arch}.zip"
+    cmp "$tmp/missing/$file" "$repository/Version/$version/$file"
+done
+run_sync missing "$repository" 0 three-arches.md
+
+printf 'Archive validation tests passed (CRC rejection, no partial update, three- and four-architecture sync).\n'

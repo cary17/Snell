@@ -1,12 +1,13 @@
 #!/bin/sh
 
-# Snell v5 ignores Docker SIGTERM as PID 1; keep a forwarding parent and reap it.
+# Snell v5 ignores Docker SIGTERM as PID 1; keep a forwarding parent and reap its child.
 cleanup() {
-    if [ -n "${SNELL_PID:-}" ]; then
-        kill -TERM "$SNELL_PID" 2>/dev/null || true
-        wait "$SNELL_PID" 2>/dev/null || true
+    if [ -n "${child_pid:-}" ]; then
+        kill -TERM "$child_pid" 2>/dev/null || true
+        wait "$child_pid" 2>/dev/null || true
     fi
-    exit 143
+    [ -z "${temp_config:-}" ] || rm -f "$temp_config"
+    exit "$1"
 }
 
 # ============================================================
@@ -69,7 +70,11 @@ validate_psk() {
     case "$value" in *[!A-Za-z0-9._+=/-]*) return 1 ;; esac
 }
 
-validate_dns() { case "$1" in *[!A-Za-z0-9:.,\ _-]*) return 1 ;; esac; }
+validate_dns() {
+    dns_length=$(LC_ALL=C printf '%s' "$1" | LC_ALL=C wc -c)
+    [ "$dns_length" -le 256 ] || return 1
+    case "$1" in *[!A-Za-z0-9:.,\ _-]*) return 1 ;; esac
+}
 validate_interface() { case "$1" in *[!A-Za-z0-9_.:-]*) return 1 ;; esac; }
 validate_host() { case "$1" in *[!A-Za-z0-9.-]*) return 1 ;; esac; }
 
@@ -98,7 +103,10 @@ sanitize_obfs_host() {
 # ============================================================
 
 test_connectivity() {
-    nc -z -w 2 "$1" "${2:-80}" 2>/dev/null
+    dns_probe_remaining=$((dns_probe_deadline - $(date +%s)))
+    [ "$dns_probe_remaining" -gt 0 ] || return 1
+    [ "$dns_probe_remaining" -le 2 ] || dns_probe_remaining=2
+    timeout "$dns_probe_remaining" nc -z -w "$dns_probe_remaining" "$1" "${2:-80}" >/dev/null 2>&1
 }
 
 test_google() {
@@ -129,11 +137,13 @@ test_ipv6() {
     return 1
 }
 
-get_dns_value() {
+get_dns_value() (
+    dns_probe_deadline=$(($(date +%s) + 4))
     network_type=$(get_network_type)
     ipv4_ok=false; test_ipv4 && ipv4_ok=true
     ipv6_ok=false; test_ipv6 && ipv6_ok=true
-    
+    if [ "$(date +%s)" -ge "$dns_probe_deadline" ]; then network_type=none; fi
+
     case "$network_type" in
         none)
             echo "8.8.8.8, 1.1.1.1, 2001:4860:4860::8888, 2606:4700:4700::1111"
@@ -157,9 +167,10 @@ get_dns_value() {
             fi
             ;;
     esac
-}
+)
 
-get_dns_ip_preference() {
+get_dns_ip_preference() (
+    dns_probe_deadline=$(($(date +%s) + 4))
     network_type=$(get_network_type)
     ipv4_ok=false; test_ipv4 && ipv4_ok=true
     ipv6_ok=false; test_ipv6 && ipv6_ok=true
@@ -176,7 +187,7 @@ get_dns_ip_preference() {
             fi
             ;;
     esac
-}
+)
 
 # ============================================================
 # Snell version helpers
@@ -295,6 +306,9 @@ parse_listen() {
         return
     fi
     
+    case "$input" in
+        *,*) [ "$major" -ge 6 ] || echo "Warning: Snell v3-v5 use only the first LISTEN endpoint." >&2 ;;
+    esac
     printf '%s\n' "$input" | awk -v major="$major" '
         {
             n = split($0, endpoints, ",")
@@ -400,7 +414,7 @@ normalize_config_value() {
             printf '%s\n' "$value"
             ;;
         dns)
-            validate_dns "$value" || { echo "Invalid DNS value" >&2; return 2; }
+            validate_dns "$value" || return 2
             printf '%s\n' "$value"
             ;;
         egress-interface)
@@ -443,11 +457,11 @@ resolve_config_value() {
     [ -n "$value" ] || return 3
     if ! value=$(normalize_config_value "$item" "$value"); then
         if [ -n "$env_value" ]; then
-            if [ "$env_name" = PSK ]; then
-                echo "Warning: invalid PSK; using a generated default." >&2
-            else
-                echo "Warning: invalid ${env_name}=${env_value}; using the default behavior." >&2
-            fi
+            case "$env_name" in
+                PSK) echo "Warning: invalid PSK; using a generated default." >&2 ;;
+                DNS) echo "Warning: invalid DNS (expected DNS address characters and at most 256 bytes); using the default behavior." >&2 ;;
+                *) echo "Warning: invalid ${env_name}=${env_value}; using the default behavior." >&2 ;;
+            esac
             if [ "$enabled" = true ]; then
                 value=$(generated_config_value "$item" "$generator" "$default_value" || true)
                 [ -n "$value" ] || return 3
@@ -501,6 +515,11 @@ write_config_items() {
 # ============================================================
 
 main() {
+    child_pid=
+    temp_config=
+    trap 'cleanup 143' TERM
+    trap 'cleanup 130' INT
+
     MAJOR_VERSION=$(get_major_version)
     CONFIG_FILE="/snell/snell.conf"
     CONFIG_ITEMS_FILE="/snell/config-items.sh"
@@ -513,31 +532,29 @@ main() {
         exit 1
     fi
 
-    if [ ! -f "$CONFIG_FILE" ]; then
-        echo "No existing config, creating new configuration..."
-        temp_config=$(mktemp "${CONFIG_FILE}.tmp.XXXXXX") || exit 1
-        if ! {
-            echo "[snell-server]"
-            write_config_items
-        } > "$temp_config"; then
-            rm -f "$temp_config"
+    if [ -e "$CONFIG_FILE" ] || [ -L "$CONFIG_FILE" ]; then
+        if [ ! -f "$CONFIG_FILE" ] || [ ! -r "$CONFIG_FILE" ]; then
+            echo "Cannot read $CONFIG_FILE as a regular file; check the mount and snell user's read permissions." >&2
             exit 1
         fi
-        mv -f "$temp_config" "$CONFIG_FILE" || { rm -f "$temp_config"; exit 1; }
-
-        # Show generated configuration.
-        echo "----------------------------------------"
-        show_config
-        echo "----------------------------------------"
-
-    else
         echo "Existing config found, using it as-is..."
-
-        # Show existing configuration.
-        echo "----------------------------------------"
-        show_config
-        echo "----------------------------------------"
+    else
+        echo "No existing config, creating new configuration..."
+        temp_config=$(mktemp "${CONFIG_FILE}.tmp.XXXXXX") || exit 1
+        # Waiting for an asynchronous worker lets the startup trap run during DNS probes.
+        {
+            echo "[snell-server]"
+            write_config_items
+        } > "$temp_config" &
+        child_pid=$!
+        wait "$child_pid" || { rm -f "$temp_config"; exit 1; }
+        child_pid=
+        mv -f "$temp_config" "$CONFIG_FILE" || { rm -f "$temp_config"; exit 1; }
+        temp_config=
     fi
+    echo "----------------------------------------"
+    show_config
+    echo "----------------------------------------"
 
     set -- ./snell-server -c "$CONFIG_FILE"
     if [ -n "${LOGLEVEL:-}" ]; then
@@ -550,10 +567,9 @@ main() {
     fi
 
     echo "Starting snell-server..."
-    trap cleanup TERM INT
     "$@" &
-    SNELL_PID=$!
-    wait "$SNELL_PID"
+    child_pid=$!
+    wait "$child_pid"
 }
 
 if [ "${SNELL_ENTRYPOINT_TEST_MODE:-0}" != "1" ]; then

@@ -105,6 +105,38 @@ start_case readonly-config -v "$mount_config:/snell/snell.conf:ro" -e PSK=ignore
 cmp "$mount_config" "$results/$version-readonly-config.conf"
 stop_case
 
+unreadable=$(mktemp "$results/unreadable.XXXXXX")
+chmod 000 "$unreadable"
+if docker run --rm --platform "$platform" --network none -v "$unreadable:/snell/snell.conf:ro" \
+    "$SNELL_TEST_IMAGE" > "$results/$version-unreadable.log" 2>&1; then
+    echo 'Unreadable config unexpectedly accepted' >&2
+    exit 1
+fi
+grep -Fq 'Cannot read /snell/snell.conf' "$results/$version-unreadable.log"
+
+if [[ "$platform" == linux/amd64 && ! "$version" =~ ^v(3\.|4\.0\.) ]]; then
+    slow_nc=$(mktemp "$results/slow-nc.XXXXXX")
+    printf '#!/bin/sh\n: > /snell/probe-started\nexec sleep 10\n' > "$slow_nc"
+    chmod 755 "$slow_nc"
+    for signal in TERM INT; do
+        startup_dir=$(mktemp -d "$results/startup.XXXXXX")
+        chmod 777 "$startup_dir"
+        docker run -d --platform "$platform" --name "$container" --network none \
+            -e LISTEN=32000 -e PSK=RegressionOnlyPsk16 -e DNS= \
+            -v "$startup_dir:/snell" -v "$slow_nc:/usr/local/bin/nc:ro" "$SNELL_TEST_IMAGE" >/dev/null
+        for _ in {1..100}; do
+            [[ ! -e "$startup_dir/probe-started" ]] || break
+            sleep 0.02
+        done
+        [[ -f "$startup_dir/probe-started" ]]
+        docker kill --signal "$signal" "$container" >/dev/null
+        case "$signal" in TERM) expected=143 ;; INT) expected=130 ;; esac
+        [[ $(timeout 2 docker wait "$container") == "$expected" ]]
+        [[ -z $(find "$startup_dir" -maxdepth 1 -name 'snell.conf*' -print -quit) ]]
+        docker rm "$container" >/dev/null
+    done
+fi
+
 case "$version" in
     v3*) obfs_modes=http ;; # TLS is retained in production; testing deferred.
     v4*|v5*) obfs_modes=http ;;
