@@ -50,13 +50,21 @@ while IFS= read -r version; do
     for arch in "${arches[@]}"; do
         file="snell-server-${version}-linux-${arch}.zip"
         archive="$version_tmp/$file"
-        if ! curl -fsSL --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 5 \
+        destination="Version/$version/$file"
+        if ! grep -Fxq -- "$file" "$tmp/official-files"; then
+            archive="$destination"
+        elif ! curl -fsSL --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 5 \
             "$base_url/$file" -o "$archive"; then
-            echo "Failed to download expected official archive: $file" >&2
-            exit 1
+            if [ ! -f "$destination" ]; then
+                echo "Failed to download expected official archive: $file" >&2
+                exit 1
+            fi
+            rm -f "$archive"
+            echo "Official download failed; using repository archive: $file" >&2
+            archive="$destination"
         fi
         if ! validate_archive "$archive" "$arch" "$file"; then
-            echo "Failed to validate expected official archive: $file" >&2
+            echo "Failed to validate archive: $archive" >&2
             exit 1
         fi
     done
@@ -65,7 +73,8 @@ while IFS= read -r version; do
     for arch in "${arches[@]}"; do
         file="snell-server-${version}-linux-${arch}.zip"
         archive="$version_tmp/$file"
-        destination="Version/${version}/${file}"
+        [ -f "$archive" ] || continue
+        destination="Version/$version/$file"
         if cmp -s "$archive" "$destination"; then continue; fi
         official_sha=$(sha256sum "$archive" | cut -d' ' -f1)
         staging="$destination.tmp.$$"

@@ -81,7 +81,7 @@ run_sync() {
         bash "$root/scripts/sync-official-archives.sh" >"$output" 2>&1 || status=$?
     if [[ "$expected" == failure ]]; then
         [[ "$status" == 1 && ! -s "$github_output" ]]
-        grep -Eq 'Failed to (download|validate) expected official archive: .*armv7l\.zip' "$output"
+        grep -Eq 'Failed to (download expected official archive|validate archive): .*armv7l\.zip' "$output"
     else
         if [[ "$status" != 0 ]]; then cat "$output" >&2; return 1; fi
         [[ "$(< "$github_output")" == "changed=$expected" ]]
@@ -89,24 +89,44 @@ run_sync() {
     [[ ! -e "$repository/Version/v6.0.0rc2" ]]
 }
 
-# A listed download failure must not publish earlier valid downloads.
+# Missing or invalid downloads must not leave a partial new version.
 for scenario in bad-armv7l missing; do
     repository="$tmp/repo-$scenario-new"
     mkdir -p "$repository"
     run_sync "$scenario" "$repository" failure
     [[ ! -e "$repository/Version/$version" ]]
     [[ -z "$(find "$repository/Version" -type f -print -quit)" ]]
-
-    repository="$tmp/repo-$scenario-existing"
-    mkdir -p "$repository/Version/$version"
-    cp "$tmp/existing/"*.zip "$repository/Version/$version/"
-    run_sync "$scenario" "$repository" failure three-arches.md
-    for arch in "${arches[@]}"; do
-        file="snell-server-${version}-linux-${arch}.zip"
-        cmp "$tmp/existing/$file" "$repository/Version/$version/$file"
-    done
-    [[ "$(find "$repository/Version" -type f | wc -l)" -eq 4 ]]
 done
+
+repository="$tmp/repo-fallback"
+destination="$repository/Version/$version"
+arm_archive="snell-server-${version}-linux-armv7l.zip"
+mkdir -p "$destination"
+cp "$tmp/existing/"*.zip "$destination/"
+
+# A corrupt successful download must not fall back, and a corrupt fallback must not pass.
+run_sync bad-armv7l "$repository" failure
+cmp "$tmp/existing/$arm_archive" "$destination/$arm_archive"
+cp "$tmp/bad-armv7l/$arm_archive" "$destination/"
+run_sync missing "$repository" failure
+cmp "$tmp/bad-armv7l/$arm_archive" "$destination/$arm_archive"
+for arch in amd64 i386 aarch64; do
+    file="snell-server-${version}-linux-${arch}.zip"
+    cmp "$tmp/existing/$file" "$destination/$file"
+done
+
+cp "$tmp/existing/$arm_archive" "$destination/"
+run_sync missing "$repository" 1
+for arch in amd64 i386 aarch64; do
+    file="snell-server-${version}-linux-${arch}.zip"
+    cmp "$tmp/valid/$file" "$destination/$file"
+done
+cmp "$tmp/existing/$arm_archive" "$destination/$arm_archive"
+
+# An unlisted repository archive must stay untouched even if its URL serves a ZIP.
+run_sync valid "$repository" 0 three-arches.md
+cmp "$tmp/existing/$arm_archive" "$destination/$arm_archive"
+[[ "$(find "$repository/Version" -type f | wc -l)" -eq 4 ]]
 
 repository="$tmp/repo-valid"
 mkdir -p "$repository/Version/$version"
@@ -128,4 +148,4 @@ for arch in amd64 i386 aarch64; do
 done
 run_sync missing "$repository" 0 three-arches.md
 
-printf 'Archive validation tests passed (CRC rejection, no partial update, three- and four-architecture sync).\n'
+printf 'Archive validation tests passed (CRC rejection, repository fallback, no partial update, three- and four-architecture sync).\n'
